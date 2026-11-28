@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>印厂拼版 · 区间锁演练</title>
+<style>
+  :root {
+    --held: #1a7f37; --reclaimable: #bf8700; --expired: #8a8f98; --released: #cf222e;
+    --bg: #f6f8fa; --card: #fff; --line: #d0d7de; --ink: #1f2328; --muted: #656d76;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.5 -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; color: var(--ink); background: var(--bg); }
+  header { background: #0d1117; color: #fff; padding: 16px 24px; }
+  header h1 { margin: 0 0 4px; font-size: 18px; }
+  header p { margin: 0; color: #9da7b3; font-size: 12px; }
+  main { max-width: 1100px; margin: 20px auto; padding: 0 16px; display: grid; gap: 16px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 16px; }
+  .card h2 { margin: 0 0 12px; font-size: 15px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; }
+  form { display: grid; gap: 8px; }
+  label { font-size: 12px; color: var(--muted); }
+  input { padding: 7px 10px; border: 1px solid var(--line); border-radius: 6px; font: inherit; width: 100%; }
+  button { padding: 8px 12px; border: 0; border-radius: 6px; background: #0969da; color: #fff; font: inherit; cursor: pointer; }
+  button:hover { background: #0860ca; }
+  button.gray { background: #eaeef2; color: var(--ink); }
+  button.gray:hover { background: #d9dee3; }
+  button.danger { background: var(--released); }
+  button.warn { background: var(--reclaimable); }
+  .grace { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; padding: 12px 16px; border-radius: 8px; font-weight: 600; }
+  .grace.on { background: #fff8c5; border: 1px solid #d4a72c; }
+  .grace.off { background: #dafbe1; border: 1px solid #4ac26b; }
+  .grace small { font-weight: 400; color: var(--muted); }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+  th { color: var(--muted); font-weight: 600; font-size: 12px; }
+  .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; color: #fff; font-size: 12px; }
+  .badge.held { background: var(--held); }
+  .badge.reclaimable { background: var(--reclaimable); }
+  .badge.expired { background: var(--expired); }
+  .badge.released { background: var(--released); }
+  .row-actions { display: flex; gap: 6px; }
+  .row-actions button { padding: 4px 10px; font-size: 12px; }
+  .muted { color: var(--muted); }
+  .ok { color: var(--held); } .fail { color: var(--released); }
+  #msg { position: fixed; right: 20px; bottom: 20px; max-width: 420px; display: grid; gap: 8px; z-index: 10; }
+  .toast { padding: 10px 14px; border-radius: 8px; color: #fff; box-shadow: 0 4px 12px rgba(0,0,0,.2); font-size: 13px; }
+  .toast.err { background: var(--released); } .toast.ok { background: var(--held); }
+  code { background: #eff1f3; padding: 1px 5px; border-radius: 4px; }
+  .toolbar { display: flex; gap: 10px; align-items: center; margin-bottom: 10px; }
+  .toolbar label { display: flex; align-items: center; gap: 5px; color: var(--muted); }
+</style>
+</head>
+<body>
+<header>
+  <h1>印厂拼版工位 · NFSv4 字节区间锁演练</h1>
+  <p>独占区间锁 · SQLite 持久化 · 重启宽限期重领 · 仅有效锁覆盖区间可试写</p>
+</header>
+<main>
+  <div id="grace" class="grace off">加载中…</div>
+
+  <section class="grid">
+    <div class="card">
+      <h2>① 申请新锁（宽限期内拒绝）</h2>
+      <form id="acqForm">
+        <label>工位 ID station_id<input name="station_id" value="station-A" required></label>
+        <label>起始字节 start<input name="start" type="number" min="0" value="0" required></label>
+        <label>长度 length（字节）<input name="length" type="number" min="1" value="128" required></label>
+        <button type="submit">申请区间锁</button>
+      </form>
+    </div>
+    <div class="card">
+      <h2>② 重领旧锁（仅原工位，宽限期内）</h2>
+      <form id="reclaimForm">
+        <label>工位 ID station_id<input name="station_id" value="station-A" required></label>
+        <label>锁 ID lock_id<input name="lock_id" type="number" min="1" required></label>
+        <button type="submit" class="warn">重领（reclaim）</button>
+      </form>
+    </div>
+    <div class="card">
+      <h2>③ 释放锁（持锁/待领均可）</h2>
+      <form id="releaseForm">
+        <label>工位 ID station_id<input name="station_id" value="station-A" required></label>
+        <label>锁 ID lock_id<input name="lock_id" type="number" min="1" required></label>
+        <button type="submit" class="danger">释放（release）</button>
+      </form>
+    </div>
+    <div class="card">
+      <h2>④ 试写区间（须被本工位有效锁覆盖）</h2>
+      <form id="writeForm">
+        <label>工位 ID station_id<input name="station_id" value="station-A" required></label>
+        <label>起始字节 start<input name="start" type="number" min="0" value="0" required></label>
+        <label>长度 length（字节）<input name="length" type="number" min="1" value="64" required></label>
+        <label>写入标记 pattern（可选）<input name="pattern" value="A" maxlength="32"></label>
+        <button type="submit">试写（trial write）</button>
+      </form>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="toolbar">
+      <h2 style="margin:0">锁归属一览</h2>
+      <label><input type="checkbox" id="auto" checked> 每 2 秒自动刷新</label>
+      <button class="gray" id="refresh" type="button">立即刷新</button>
+      <span class="muted" id="fileinfo"></span>
+    </div>
+    <table>
+      <thead><tr><th>锁 ID</th><th>工位</th><th>区间 [start, end)</th><th>状态</th><th>更新时间</th><th>操作（以本页表单工位为准）</th></tr></thead>
+      <tbody id="locks"><tr><td colspan="6" class="muted">暂无数据</td></tr></tbody>
+    </table>
+  </section>
+
+  <section class="card">
+    <h2>最近试写记录</h2>
+    <table>
+      <thead><tr><th>#</th><th>工位</th><th>区间</th><th>结果</th><th>说明</th></tr></thead>
+      <tbody id="attempts"><tr><td colspan="5" class="muted">暂无记录</td></tr></tbody>
+    </table>
+  </section>
+</main>
+<div id="msg"></div>
+
+<script>
+const $ = (s) => document.querySelector(s);
+function toast(text, ok = true) {
+  const el = document.createElement("div");
+  el.className = "toast " + (ok ? "ok" : "err");
+  el.textContent = text;
+  $("#msg").appendChild(el);
+  setTimeout(() => el.remove(), 6000);
+}
+async function api(path, body, method = "POST") {
+  const res = await fetch(path, {
+    method,
+    headers: { "Content-Type": "application/json" },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) { toast((data.detail || res.statusText), false); throw new Error(data.detail || res.statusText); }
+  return data;
+}
+function fmtTime(ts) { return new Date(ts * 1000).toLocaleTimeString(); }
+function esc(s) { return String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
+
+async function refresh() {
+  const st = await api("/api/state", null, "GET");
+  const g = st.grace;
+  const graceEl = $("#grace");
+  if (g.active) {
+    graceEl.className = "grace on";
+    graceEl.innerHTML = `⏳ 重启宽限进行中：剩余 ${g.remaining_seconds.toFixed(1)}s · 待重领锁 ${g.reclaimable} 把
+      <small>（期间拒绝新申请；原工位可重领；全部领回/释放则提前开放；到期未领区间可另行分配，迟到重领将被拒绝）</small>`;
+  } else {
+    graceEl.className = "grace off";
+    graceEl.innerHTML = `✅ 宽限期未激活：可正常申请新锁 <small>（服务重启后进入 ${g.grace_period_seconds}s 宽限）</small>`;
+  }
+  $("#fileinfo").textContent = `样例文件 ${st.sample_file.path} · ${st.sample_file.size} 字节`;
+
+  $("#locks").innerHTML = st.locks.length ? st.locks.map(l => `
+    <tr>
+      <td>#${l.id}</td>
+      <td><code>${esc(l.station_id)}</code></td>
+      <td>[${l.start}, ${l.end}) · ${l.length} B</td>
+      <td><span class="badge ${l.status}">${l.status}</span></td>
+      <td>${fmtTime(l.updated_at)}</td>
+      <td class="row-actions">
+        ${l.status === "reclaimable" ? `<button class="warn" onclick="quick('reclaim',${l.id})">重领</button>` : ""}
+        ${l.status === "held" || l.status === "reclaimable" ? `<button class="danger" onclick="quick('release',${l.id})">释放</button>` : ""}
+        ${l.status === "expired" || l.status === "released" ? '<span class="muted">终态</span>' : ""}
+      </td>
+    </tr>`).join("") : '<tr><td colspan="6" class="muted">暂无锁</td></tr>';
+
+  $("#attempts").innerHTML = st.recent_write_attempts.length ? st.recent_write_attempts.map(a => `
+    <tr>
+      <td>${a.id}</td><td><code>${esc(a.station_id)}</code></td>
+      <td>[${a.start}, ${a.start + a.length})</td>
+      <td class="${a.success ? "ok" : "fail"}">${a.success ? "成功" : "拒绝"}</td>
+      <td>${esc(a.reason || "")}</td>
+    </tr>`).join("") : '<tr><td colspan="5" class="muted">暂无记录</td></tr>';
+}
+
+window.quick = async (action, lockId) => {
+  const station = $("#acqForm").station_id.value || "station-A";
+  try {
+    const data = await api(`/api/locks/${lockId}/${action}`, { station_id: station });
+    toast(`锁 #${lockId} → ${data.status}`);
+    refresh();
+  } catch (_) { /* toast already shown */ }
+};
+
+function bind(formId, path, build) {
+  $(formId).addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    try {
+      const data = await api(path, build(fd));
+      toast(formId === "#writeForm" ? `试写成功：写入 ${data.bytes_written} 字节（锁 #${data.lock_id}）` : `操作成功：锁 #${data.id} 状态 ${data.status}`);
+      refresh();
+    } catch (_) {}
+  });
+}
+bind("#acqForm", "/api/locks", f => ({ station_id: f.get("station_id"), start: +f.get("start"), length: +f.get("length") }));
+$("#reclaimForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const f = new FormData(e.target);
+  try { const d = await api(`/api/locks/${f.get("lock_id")}/reclaim`, { station_id: f.get("station_id") }); toast(`重领成功：锁 #${d.id} → ${d.status}`); refresh(); } catch (_) {}
+});
+$("#releaseForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const f = new FormData(e.target);
+  try { const d = await api(`/api/locks/${f.get("lock_id")}/release`, { station_id: f.get("station_id") }); toast(`释放成功：锁 #${d.id} → ${d.status}`); refresh(); } catch (_) {}
+});
+bind("#writeForm", "/api/write", f => ({ station_id: f.get("station_id"), start: +f.get("start"), length: +f.get("length"), pattern: f.get("pattern") || null }));
+
+$("#refresh").addEventListener("click", refresh);
+setInterval(() => { if ($("#auto").checked) refresh(); }, 2000);
+refresh();
+</script>
+</body>
+</html>

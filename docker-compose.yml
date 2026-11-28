@@ -1,0 +1,22 @@
+services:
+  lockdrill:
+    build: .
+    image: range-lock-drill:latest
+    container_name: range-lock-drill
+    ports:
+      - "8000:8000"
+    environment:
+      # Length of the post-restart reclaim grace period (seconds).
+      GRACE_PERIOD_SECONDS: "60"
+      SAMPLE_FILE_SIZE: "1048576"
+      DATA_DIR: /data
+      LOCK_DB_PATH: /data/locks.db
+      SAMPLE_FILE: /data/sample.bin
+    volumes:
+      - lockdata:/data
+    # No auto-restart: restarts are exercised explicitly via
+    # `docker compose restart` / `up -d` to demonstrate the grace period.
+    restart: "no"
+
+volumes:
+  lockdata:
