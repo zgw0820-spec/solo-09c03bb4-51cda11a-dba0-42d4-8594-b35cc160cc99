@@ -8,6 +8,9 @@ services:
     environment:
       # Length of the post-restart reclaim grace period (seconds).
       GRACE_PERIOD_SECONDS: "60"
+      # Server-side allocation tick: queue grants / grace expiry run without
+      # any browser page open.
+      HOUSEKEEPING_INTERVAL: "0.5"
       SAMPLE_FILE_SIZE: "1048576"
       DATA_DIR: /data
       LOCK_DB_PATH: /data/locks.db

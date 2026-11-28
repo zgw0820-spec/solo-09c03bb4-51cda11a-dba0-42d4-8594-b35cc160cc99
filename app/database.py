@@ -84,6 +84,23 @@ CREATE TABLE IF NOT EXISTS write_attempts (
     reason     TEXT,
     created_at REAL NOT NULL
 );
+
+-- Waiting-room applications.  AUTOINCREMENT ids are the queue order and
+-- survive restarts because the whole table lives in SQLite.
+CREATE TABLE IF NOT EXISTS lock_queue (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    station_id TEXT NOT NULL,
+    start      INTEGER NOT NULL CHECK (start >= 0),
+    length     INTEGER NOT NULL CHECK (length > 0),
+    status     TEXT NOT NULL CHECK (status IN ('waiting', 'granted', 'withdrawn')),
+    lock_id    INTEGER REFERENCES locks(id),
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_lock_queue_status ON lock_queue(status, id);
+-- A queue application may be fulfilled at most once: one lock per request.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_lock_queue_lock
+    ON lock_queue(lock_id) WHERE lock_id IS NOT NULL;
 """
 
 
